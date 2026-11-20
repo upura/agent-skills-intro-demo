@@ -1,0 +1,6 @@
+# Keep intentionally risky scan fixture and built ZIPs local-only
+scan-demo/risky-skill-sample/
+scan-demo/dist/
+__pycache__/
+*.pyc
+.DS_Store
