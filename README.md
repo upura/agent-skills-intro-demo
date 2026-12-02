@@ -18,6 +18,15 @@
 
 > ※ セキュリティスキャン検証用の「リスク混入版サンプル」は安全のため `.gitignore` で除外し、公開リポジトリには含めていません。
 
+## セットアップ
+
+Antigravity はワークスペースルート直下の `.agents/skills/` を自動検出します。クローンしたディレクトリに移動してから Antigravity を起動してください。
+
+```bash
+git clone https://github.com/upura/agent-skills-intro-demo.git
+cd agent-skills-intro-demo
+```
+
 ---
 
 ## デモ①：Antigravity で「生出力 vs スキルあり」を比較する（1 ブランチ手順）
@@ -26,23 +35,30 @@
 > `data.csv` を分析して、注意点と分析方針を出して
 
 ### 1. Before（スキルなし・生の出力）
-`.agents` フォルダを一時的に退避してから、新しいチャットで共通プロンプトを実行します：
+`.agents` フォルダを一時的に退避してから、共通プロンプトを実行します：
 ```bash
 mv .agents .agents.bak
 ```
 * 一般的なアドバイスやコード例に留まり、`cancel_email_sent` のデータリークや `customer_id` の重複を見落としやすいことを確認します。
 
 ### 2. After（スキルあり・Antigravity）
-`.agents` フォルダを元に戻し、新しいチャットで**まったく同じプロンプト**を実行します：
+`.agents` フォルダを元に戻し、**まったく同じプロンプト**を実行します：
 ```bash
 mv .agents.bak .agents
 ```
-* Antigravity が自律的に `data-analysis-guard` を選択・読み込みし、`scripts/check_data.py` を実行したうえで、実測値に基づいた定型レポートを出力することを確認します：
+* Antigravity が `SKILL.md` の `description` から自律的に `data-analysis-guard` を選択・読み込みし、`scripts/check_data.py` を実行したうえで、実測値に基づいた定型レポートを出力することを確認します：
   * **リーク疑い（HIGH）**：`cancel_email_sent`（目的変数 `churned` と相関係数 **0.9377**）
   * **同一 ID 重複**：`customer_id`（300 行中 125 ユニーク → グループ分割推奨）
   * **時系列列**：`event_date`（`2026-01-01` 〜 `2026-06-30` → 時系列分割の検討）
   * **クラス不均衡**：`churned` 陽性率 **8.0%**
-  * **品質問題**：`last_login_days` 欠損 **16.0%** ＋ 完全重複行 **5 件**
+  * **品質問題**：`last_login_days` 欠損 **16.0%（48 件）** ＋ 完全重複行 **5 件**
+
+| 観点 | Before（スキルなし） | After（スキルあり：`data-analysis-guard`） |
+| :--- | :--- | :--- |
+| **データリーク検知** | `cancel_email_sent` をそのまま特徴量として扱いがち | 相関係数 **0.9377（HIGH）** を実測し、**最優先で除外警告** |
+| **データ分割設計** | 一般的な `train_test_split(stratify=y)` を提案しがち | 300 行中 `customer_id` が **125 ユニーク**であることを検出し、**グループ分割**を推奨 |
+| **品質問題の定量把握** | 「一部欠損あり」など定性的な言及に留まる | 完全重複 **5 件**、`last_login_days` 欠損 **48 件（16.0%）**、陽性率 **8.0%** を明示 |
+| **出力フォーマット** | 毎回構成や粒度がばらつく | `templates/analysis_report.md` の定型見出しで統一 |
 
 ---
 
@@ -56,27 +72,83 @@ bash scan-demo/build_zips.sh
 `scan-demo/dist/safe-skill.zip` が生成されます（ローカルに `scan-demo/risky-skill-sample/` がある場合は `risky-skill.zip` も同時に生成されます）。
 
 ### 2. Agent Registry への登録とスキャン結果の確認
-```bash
-export PROJECT_ID="YOUR_PROJECT_ID"
-export LOCATION="global" # 利用するロケーションに合わせて変更
 
-# 安全版スキルを登録（アップロード時に自動セキュリティスキャンが開始）
+```bash
+export PROJECT_ID="your-project-id"
+export LOCATION="global"
+
+# 0. Agent Registry API の有効化（初回のみ）
+gcloud services enable agentregistry.googleapis.com \
+  --project="${PROJECT_ID}" \
+  --quiet
+
+# 1. スキルの作成
+# ※ --publisher を指定しない場合、スキル ID には自動的に `private-` プレフィックスが付与されます
 gcloud agent-registry skills create data-analysis-guard \
   --location="${LOCATION}" \
-  --payload="scan-demo/dist/safe-skill.zip" \
-  --project="${PROJECT_ID}"
+  --project="${PROJECT_ID}" \
+  --quiet
 
+# 2. リビジョンの作成（ZIP ペイロードのアップロードと同時に自動セキュリティスキャンが開始）
+gcloud agent-registry skills revisions create rev-1000 \
+  --skill=private-data-analysis-guard \
+  --location="${LOCATION}" \
+  --payload="scan-demo/dist/safe-skill.zip" \
+  --project="${PROJECT_ID}" \
+  --quiet
+```
+
+### 3. スキャン状態と Findings の確認
+
+```bash
 # リビジョン一覧・スキャン状態の確認
 gcloud agent-registry skills revisions list \
-  --skill=data-analysis-guard \
+  --skill=private-data-analysis-guard \
   --location="${LOCATION}" \
-  --project="${PROJECT_ID}"
+  --project="${PROJECT_ID}" \
+  --limit=5 \
+  --format=json \
+  --quiet
+```
 
-# セキュリティ Findings の確認
+**出力例（`scanState: "SUCCEEDED"` となり、`SKILL.md` のフロントマターも自動抽出される）：**
+```json
+[
+  {
+    "createTime": "2026-12-02T02:13:54.080542Z",
+    "frontmatter": {
+      "description": "CSV データの初手分析・品質チェック・データリーク検知・適切な検証分割の提案を行うスキル。 ユーザーが CSV ファイルの分析、モデル構築の方針検討、データの注意点確認を依頼したときに使用する。",
+      "name": "data-analysis-guard"
+    },
+    "name": "projects/your-project-id/locations/global/skills/private-data-analysis-guard/revisions/rev-1000",
+    "scanResult": {
+      "scanState": "SUCCEEDED",
+      "scanTime": "2026-12-02T02:14:12.105461269Z"
+    },
+    "sha256Hash": "0757b4ec1ee8e41ba6357a997ff673b5570629b49f01d8f7e3f0d4e074429dfd",
+    "sizeBytes": "3985",
+    "state": "ACTIVE",
+    "uid": "0292bec0-03bb-4f6f-b37c-32211799bff7"
+  }
+]
+```
+
+```bash
+# セキュリティ Findings（検出されたリスク）の確認
 gcloud agent-registry findings list \
   --location="${LOCATION}" \
-  --project="${PROJECT_ID}"
+  --project="${PROJECT_ID}" \
+  --limit=10 \
+  --format=json \
+  --quiet
 ```
+
+**出力例（安全版スキルのため検出なし）：**
+```json
+[]
+```
+
+---
 
 ### 参考リンク
 * Agent Skills 仕様：https://agentskills.io
