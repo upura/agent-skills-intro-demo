@@ -107,6 +107,9 @@ gcloud agent-registry skills revisions create rev-2000 \
   --quiet
 ```
 
+> **Google Cloud コンソールでの確認**：  
+> [Agent Registry コンソール](https://console.cloud.google.com/agent-platform/agent-registry) の **「Skills」** タブから、登録されたスキルとリビジョン履歴を GUI でも確認できます。
+
 ### 3. スキャン状態と Findings の確認
 
 ```bash
@@ -250,6 +253,31 @@ gcloud agent-registry findings list \
 ```
 
 </details>
+
+### 4. クリーンアップ（検証後のリソース削除）
+
+`gcloud` CLI でスキルを削除する際は、先に配下のリビジョンを削除してから親スキルを削除します：
+
+```bash
+# 1. リビジョンの削除
+gcloud agent-registry skills revisions delete rev-1000 \
+  --skill=private-data-analysis-guard \
+  --location="${LOCATION}" \
+  --project="${PROJECT_ID}" \
+  --quiet
+
+gcloud agent-registry skills revisions delete rev-2000 \
+  --skill=private-data-analysis-guard \
+  --location="${LOCATION}" \
+  --project="${PROJECT_ID}" \
+  --quiet
+
+# 2. 親スキルの削除
+gcloud agent-registry skills delete private-data-analysis-guard \
+  --location="${LOCATION}" \
+  --project="${PROJECT_ID}" \
+  --quiet
+```
 
 ---
 
