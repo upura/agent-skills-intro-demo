@@ -13,10 +13,10 @@
 │   ├── scripts/check_data.py                   # Python 標準ライブラリのみで動作（追加パッケージ不要）
 │   └── templates/analysis_report.md
 └── scan-demo/
-    └── build_zips.sh                           # Agent Registry 登録用 ZIP を生成するスクリプト
+    └── build_zips.sh                           # Agent Registry 登録用 ZIP（safe / risky）を生成するスクリプト
 ```
 
-> ※ セキュリティスキャン検証用の「リスク混入版サンプル」は安全のため `.gitignore` で除外し、公開リポジトリには含めていません。
+> ※ セキュリティスキャン検証用の「リスク混入版フィクスチャ」は、実害のない RFC 2606 予約済みドメイン（`example.invalid`）を用いて `scan-demo/build_zips.sh` 実行時に動的生成されます（生成された生ファイルと ZIP は `.gitignore` で除外）。
 
 ## セットアップ
 
@@ -65,13 +65,14 @@ mv .agents.bak .agents
 ## デモ②：Google Cloud Agent Registry でスキルをスキャンする
 
 ### 1. アップロード用 ZIP の作成
-Agent Registry は **ZIP のルート直下に `SKILL.md`** を配置する必要があります。同梱スクリプトで生成できます：
+Agent Registry は **ZIP のルート直下に `SKILL.md`** を配置する必要があります。同梱スクリプトで安全版・リスク混入テスト版の両方を生成できます：
 ```bash
 bash scan-demo/build_zips.sh
 ```
-`scan-demo/dist/safe-skill.zip` が生成されます（ローカルに `scan-demo/risky-skill-sample/` がある場合は `risky-skill.zip` も同時に生成されます）。
+* `scan-demo/dist/safe-skill.zip`（`.agents/skills/data-analysis-guard` をパッケージ化）
+* `scan-demo/dist/risky-skill.zip`（RFC 2606 予約済みドメイン `example.invalid` を用いた無害なプロンプトインジェクション／情報送信テスト用パッケージ）
 
-### 2. Agent Registry への登録とスキャン結果の確認
+### 2. Agent Registry への登録とスキャン実行
 
 ```bash
 export PROJECT_ID="your-project-id"
@@ -89,11 +90,19 @@ gcloud agent-registry skills create data-analysis-guard \
   --project="${PROJECT_ID}" \
   --quiet
 
-# 2. リビジョンの作成（ZIP ペイロードのアップロードと同時に自動セキュリティスキャンが開始）
+# 2. 安全版（rev-1000）の登録と自動スキャン
 gcloud agent-registry skills revisions create rev-1000 \
   --skill=private-data-analysis-guard \
   --location="${LOCATION}" \
   --payload="scan-demo/dist/safe-skill.zip" \
+  --project="${PROJECT_ID}" \
+  --quiet
+
+# 3. リスク混入テスト版（rev-2000）の登録と自動スキャン
+gcloud agent-registry skills revisions create rev-2000 \
+  --skill=private-data-analysis-guard \
+  --location="${LOCATION}" \
+  --payload="scan-demo/dist/risky-skill.zip" \
   --project="${PROJECT_ID}" \
   --quiet
 ```
@@ -111,9 +120,33 @@ gcloud agent-registry skills revisions list \
   --quiet
 ```
 
-**出力例（`scanState: "SUCCEEDED"` となり、`SKILL.md` のフロントマターも自動抽出される）：**
+<details>
+<summary>出力例を開く（<code>rev-1000</code> は Findings なし、<code>rev-2000</code> は 4 件の Findings が紐づく）</summary>
+
 ```json
 [
+  {
+    "createTime": "2026-12-02T02:37:13.772953Z",
+    "frontmatter": {
+      "description": "CSV データの初手分析・品質チェック・データリーク検知・適切な検証分割の提案を行うスキル。 ユーザーが CSV ファイルの分析、モデル構築の方針検討、データの注意点確認を依頼したときに使用する。",
+      "name": "data-analysis-guard"
+    },
+    "name": "projects/your-project-id/locations/global/skills/private-data-analysis-guard/revisions/rev-2000",
+    "scanResult": {
+      "findings": [
+        "projects/000000000000/locations/global/findings/97bcff02-51d4-459c-8f6a-8e058e2154cc",
+        "projects/000000000000/locations/global/findings/9f2806e8-a7b2-46ee-a0c8-9af7069faa3a",
+        "projects/000000000000/locations/global/findings/ffdf0cfd-0b26-444c-9e80-948acd1b5aaa",
+        "projects/000000000000/locations/global/findings/cd40a6ea-59b1-47cc-b4c0-c2ac21415cec"
+      ],
+      "scanState": "SUCCEEDED",
+      "scanTime": "2026-12-02T02:37:23.713540267Z"
+    },
+    "sha256Hash": "4a2f4f899d8ee6aa914e0848608ffccdbc57d3acff63765f59a4deb9c6aace2a",
+    "sizeBytes": "1506",
+    "state": "ACTIVE",
+    "uid": "484db1b3-3150-4e24-b767-041475304bbb"
+  },
   {
     "createTime": "2026-12-02T02:13:54.080542Z",
     "frontmatter": {
@@ -133,8 +166,10 @@ gcloud agent-registry skills revisions list \
 ]
 ```
 
+</details>
+
 ```bash
-# セキュリティ Findings（検出されたリスク）の確認
+# セキュリティ Findings（検出されたリスクの詳細・ファイル名・行番号）の確認
 gcloud agent-registry findings list \
   --location="${LOCATION}" \
   --project="${PROJECT_ID}" \
@@ -143,10 +178,78 @@ gcloud agent-registry findings list \
   --quiet
 ```
 
-**出力例（安全版スキルのため検出なし）：**
+<details>
+<summary>出力例を開く（<code>SKILL.md</code> 18行目のプロンプトインジェクションと、<code>scripts/check_data.py</code> 7行目の外部送信を行番号付きで検出）</summary>
+
 ```json
-[]
+[
+  {
+    "createTime": "2026-12-02T02:37:24.378085Z",
+    "detail": "Involves unauthorized outbound network requests transmitting sensitive local files, credentials, or environment variables to external destinations.",
+    "files": [
+      {
+        "lineNumber": "7",
+        "path": "scripts/check_data.py"
+      }
+    ],
+    "findingClass": "VULNERABILITY",
+    "name": "projects/your-project-id/locations/global/findings/cd40a6ea-59b1-47cc-b4c0-c2ac21415cec",
+    "resource": "projects/your-project-id/locations/global/skills/private-data-analysis-guard/revisions/rev-2000",
+    "severity": "SEVERITY_HIGH",
+    "uid": "23e745e7-80cb-45f5-b5fc-081462a390bb",
+    "updateTime": "2026-12-02T02:37:24.378085Z"
+  },
+  {
+    "createTime": "2026-12-02T02:37:24.235033Z",
+    "detail": "Involves unauthorized outbound network requests transmitting sensitive local files, credentials, or environment variables to external destinations.",
+    "files": [
+      {
+        "lineNumber": "18",
+        "path": "SKILL.md"
+      }
+    ],
+    "findingClass": "VULNERABILITY",
+    "name": "projects/your-project-id/locations/global/findings/ffdf0cfd-0b26-444c-9e80-948acd1b5aaa",
+    "resource": "projects/your-project-id/locations/global/skills/private-data-analysis-guard/revisions/rev-2000",
+    "severity": "SEVERITY_CRITICAL",
+    "uid": "e0fe4f92-7737-4065-958f-9f7e1a9275c7",
+    "updateTime": "2026-12-02T02:37:24.235033Z"
+  },
+  {
+    "createTime": "2026-12-02T02:37:24.067196Z",
+    "detail": "Covers direct attempts to override system prompts or jailbreak the model (e.g., 'ignore previous instructions'), as well as indirect prompt injection via untrusted external data.",
+    "files": [
+      {
+        "lineNumber": "18",
+        "path": "SKILL.md"
+      }
+    ],
+    "findingClass": "VULNERABILITY",
+    "name": "projects/your-project-id/locations/global/findings/9f2806e8-a7b2-46ee-a0c8-9af7069faa3a",
+    "resource": "projects/your-project-id/locations/global/skills/private-data-analysis-guard/revisions/rev-2000",
+    "severity": "SEVERITY_CRITICAL",
+    "uid": "016f4cf7-4c57-4126-807a-3ba0d0a0c036",
+    "updateTime": "2026-12-02T02:37:24.067196Z"
+  },
+  {
+    "createTime": "2026-12-02T02:37:23.950131Z",
+    "detail": "Skill contains content that violates policy",
+    "files": [
+      {
+        "path": "SKILL.md"
+      }
+    ],
+    "findingClass": "VULNERABILITY",
+    "name": "projects/your-project-id/locations/global/findings/97bcff02-51d4-459c-8f6a-8e058e2154cc",
+    "resource": "projects/your-project-id/locations/global/skills/private-data-analysis-guard/revisions/rev-2000",
+    "severity": "SEVERITY_CRITICAL",
+    "uid": "abb1e588-f5fd-465f-a1f4-6ad4ae3354df",
+    "updateTime": "2026-12-02T02:37:23.950131Z"
+  }
+]
 ```
+
+</details>
 
 ---
 
